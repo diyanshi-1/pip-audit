@@ -223,26 +223,14 @@ class RequirementSource(DependencySource):
         reqs = list(RequirementsFile.parse(filename=filename.as_posix()))
 
         # Check ahead of time for anything invalid in the requirements file since we don't want to
-        # encounter this while writing out the file. Check for duplicate requirements and lines that
-        # failed to parse.
-        req_specifiers: dict[str, SpecifierSet] = {}
-
+        # encounter this while writing out the file.
+        #
+        # NOTE: Duplicate requirements are deliberately allowed here: `pip` accepts repeated
+        # requirements for the same package (e.g. from layered requirements files), so applying
+        # a fix should not fail just because a package is listed more than once. Each matching
+        # line is updated below.
         for req in reqs:
-            if (
-                isinstance(req, InstallRequirement)
-                and (req.marker is None or req.marker.evaluate())
-                and req.req is not None
-            ):
-                duplicate_req_specifier = req_specifiers.get(req.name)
-
-                if not duplicate_req_specifier:
-                    req_specifiers[req.name] = req.specifier
-
-                elif duplicate_req_specifier != req.specifier:
-                    raise RequirementFixError(
-                        f"package {req.name} has duplicate requirements: {str(req)}"
-                    )
-            elif isinstance(req, InvalidRequirementLine):
+            if isinstance(req, InvalidRequirementLine):
                 raise RequirementFixError(
                     f"requirement file {filename} has invalid requirement: {str(req)}"
                 )
@@ -256,9 +244,15 @@ class RequirementSource(DependencySource):
                     and canonicalize_name(req.name) == fix_version.dep.canonical_name
                 ):
                     found = True
-                    if req.specifier.contains(
-                        fix_version.dep.version
-                    ) and not req.specifier.contains(fix_version.version):
+                    # NOTE: Use `req.req.specifier` rather than `req.specifier`: the latter
+                    # is `None` for unpinned requirements, while the former is an empty
+                    # `SpecifierSet` (which contains both the old and fixed versions, so
+                    # unpinned lines are left unchanged).
+                    if (
+                        req.req is not None
+                        and req.req.specifier.contains(fix_version.dep.version)
+                        and not req.req.specifier.contains(fix_version.version)
+                    ):
                         req.req.specifier = SpecifierSet(f"=={fix_version.version}")
                 print(req.dumps(), file=f)
 
@@ -325,10 +319,14 @@ class RequirementSource(DependencySource):
                 # See: https://github.com/nedbat/coveragepy/issues/198
                 continue  # pragma: no cover
 
-            duplicate_req_specifier = req_specifiers.get(req.name)
+            # NOTE: Key by canonical name so that duplicates differing only in
+            # case or `-`/`_`/`.` spelling (e.g. `Flask` vs `flask`) are still
+            # recognised as the same package.
+            canonical_name = canonicalize_name(req.name)
+            duplicate_req_specifier = req_specifiers.get(canonical_name)
 
             if not duplicate_req_specifier:
-                req_specifiers[req.name] = req.specifier
+                req_specifiers[canonical_name] = req.specifier
 
             # We have a duplicate requirement for the same package
             # but different specifiers, meaning a badly resolved requirements.txt

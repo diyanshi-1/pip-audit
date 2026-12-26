@@ -260,6 +260,40 @@ def test_requirement_source_fix_multiple_files(req_file):
     )
 
 
+def test_requirement_source_fix_duplicate_requirements(req_file):
+    # Duplicate requirements (e.g. from layered requirements files) should not
+    # prevent a fix from being applied, even when the duplicates have different
+    # specifiers or belong to a package other than the one being fixed. Every
+    # matching line for the fixed package is updated.
+    _check_fixes(
+        ["flask==0.5\nflask<1.0\nrequests==2.0\nrequests>=1.0"],
+        ["flask==1.0\nflask==1.0\nrequests==2.0\nrequests>=1.0"],
+        [req_file()],
+        [
+            ResolvedFixVersion(
+                dep=ResolvedDependency(name="flask", version=Version("0.5")),
+                version=Version("1.0"),
+            )
+        ],
+    )
+
+
+def test_requirement_source_fix_duplicate_unpinned_requirement(req_file):
+    # A duplicate unpinned requirement already allows the fixed version, so it
+    # is left unchanged rather than causing an error.
+    _check_fixes(
+        ["flask\nflask==0.5"],
+        ["flask\nflask==1.0"],
+        [req_file()],
+        [
+            ResolvedFixVersion(
+                dep=ResolvedDependency(name="flask", version=Version("0.5")),
+                version=Version("1.0"),
+            )
+        ],
+    )
+
+
 def test_requirement_source_fix_specifier_match(req_file):
     _check_fixes(
         ["flask<1.0", "requests==2.0\nflask<=0.6"],
@@ -334,9 +368,8 @@ def test_requirement_source_fix_parse_failure(monkeypatch, req_file):
     logger = pretend.stub(warning=pretend.call_recorder(lambda s: None))
     monkeypatch.setattr(requirement, "logger", logger)
 
-    # If we encounter multiple of the same package in the requirements file, we will throw a parsing
-    # error
-    input_reqs = ["flask==0.5", "flask==0.5\nrequests==2.0\nflask==0.3"]
+    # If we encounter an invalid line in the requirements file, we will throw a parsing error
+    input_reqs = ["flask==0.5", "flask==0.5\nrequests==2.0\na#b#c"]
     req_paths = [req_file(), req_file()]
 
     # Populate the requirements files
@@ -365,9 +398,8 @@ def test_requirement_source_fix_rollback_failure(monkeypatch, req_file):
     logger = pretend.stub(warning=pretend.call_recorder(lambda s: None))
     monkeypatch.setattr(requirement, "logger", logger)
 
-    # If we encounter multiple of the same package in the requirements file, we will throw a parsing
-    # error
-    input_reqs = ["flask==0.5", "flask==0.5\nrequests==2.0\nflask==0.3"]
+    # If we encounter an invalid line in the requirements file, we will throw a parsing error
+    input_reqs = ["flask==0.5", "flask==0.5\nrequests==2.0\na#b#c"]
     req_paths = [req_file(), req_file()]
 
     # Populate the requirements files
@@ -395,9 +427,9 @@ def test_requirement_source_fix_rollback_failure(monkeypatch, req_file):
     assert len(logger.warning.calls) == 3
 
     # We couldn't move the original requirements files back so we should expect a partially applied
-    # fix. The first requirements file contains the fix, while the second one doesn't since we were
-    # in the process of writing it out and didn't flush.
-    expected_reqs = ["flask==1.0", "flask==0.5\nrequests==2.0\nflask==0.3"]
+    # fix. The first requirements file contains the fix, while the second one is unchanged
+    # since its invalid line is detected before writing it out.
+    expected_reqs = ["flask==1.0", "flask==0.5\nrequests==2.0\na#b#c"]
     for expected_req, req_path in zip(expected_reqs, req_paths, strict=True):
         with open(req_path) as f:
             assert expected_req == f.read().strip()
@@ -574,6 +606,33 @@ def test_requirement_source_disable_pip_duplicate_dependencies_with_extras(req_f
 def test_requirement_source_disable_pip_duplicate_dependencies_diff_specifier(req_file):
     source = _init_requirement(
         [(req_file(), "flask==1.0\nflask==2.0")], disable_pip=True, no_deps=True
+    )
+
+    with pytest.raises(DependencySourceError):
+        list(source.collect())
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "Flask==1.0\nflask==1.0",
+        "django-debug-toolbar==4.0\ndjango_debug_toolbar==4.0",
+    ],
+)
+def test_requirement_source_disable_pip_duplicate_dependencies_canonical_name(req_file, contents):
+    # Duplicates differing only in case or `-`/`_` spelling are the same package
+    # and should be deduplicated.
+    source = _init_requirement([(req_file(), contents)], disable_pip=True, no_deps=True)
+
+    specs = list(source.collect())
+
+    assert len(specs) == 1
+
+
+def test_requirement_source_disable_pip_duplicate_dependencies_canonical_name_conflict(req_file):
+    # ...while conflicting pins under different spellings are still an error.
+    source = _init_requirement(
+        [(req_file(), "Flask==1.0\nflask==2.0")], disable_pip=True, no_deps=True
     )
 
     with pytest.raises(DependencySourceError):
