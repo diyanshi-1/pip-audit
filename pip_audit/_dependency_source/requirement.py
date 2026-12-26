@@ -17,6 +17,7 @@ from packaging.specifiers import SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 from pip_requirements_parser import (
+    CommentRequirementLine,
     InstallRequirement,
     InvalidRequirementLine,
     RequirementsFile,
@@ -37,6 +38,9 @@ from pip_audit._virtual_env import VirtualEnv, VirtualEnvError
 logger = logging.getLogger(__name__)
 
 PINNED_SPECIFIER_RE = re.compile(r"==(?P<version>.+?)$", re.VERBOSE)
+# Allow an optional UTF-8 BOM before the indentation: the parser strips it, so an indented
+# comment on the first line of a BOM-prefixed file should still have its indentation preserved.
+COMMENT_INDENT_RE = re.compile(rb"^(?:\xef\xbb\xbf)?([ \t]*)#")
 
 
 class RequirementSource(DependencySource):
@@ -222,6 +226,17 @@ class RequirementSource(DependencySource):
         # since we want to access each line sequentially in order to rewrite the file.
         reqs = list(RequirementsFile.parse(filename=filename.as_posix()))
 
+        # `pip-requirements-parser` strips leading whitespace from comment lines, so recover
+        # each standalone comment's original indentation (e.g. pip-tools' indented
+        # `# via ...` comments) from the source file, keyed by line number. Reading bytes
+        # avoids assuming an encoding for a file we only need ASCII indentation from. Inline
+        # comments don't match, since their line doesn't start with a comment.
+        comment_indents: dict[int, str] = {}
+        for line_number, raw_line in enumerate(filename.read_bytes().splitlines(), start=1):
+            indent_match = COMMENT_INDENT_RE.match(raw_line)
+            if indent_match is not None and indent_match.group(1):
+                comment_indents[line_number] = indent_match.group(1).decode("ascii")
+
         # Check ahead of time for anything invalid in the requirements file since we don't want to
         # encounter this while writing out the file. Check for duplicate requirements and lines that
         # failed to parse.
@@ -260,7 +275,10 @@ class RequirementSource(DependencySource):
                         fix_version.dep.version
                     ) and not req.specifier.contains(fix_version.version):
                         req.req.specifier = SpecifierSet(f"=={fix_version.version}")
-                print(req.dumps(), file=f)
+                line = req.dumps()
+                if isinstance(req, CommentRequirementLine):
+                    line = f"{comment_indents.get(req.line_number, '')}{line}"
+                print(line, file=f)
 
             # The vulnerable dependency may not be explicitly listed in the requirements file if it
             # is a subdependency of a requirement. In this case, we should explicitly add the fixed

@@ -330,6 +330,62 @@ def test_requirement_source_fix_comments(req_file):
     )
 
 
+def test_requirement_source_fix_comment_indents(req_file):
+    # pip-tools indents its `# via ...` comments to align with the `--hash`
+    # continuation lines above them; applying a fix shouldn't strip that
+    # indentation (or any other standalone comment's indentation).
+    _check_fixes(
+        [
+            "certifi==2022.12.7 \\\n"
+            "    --hash=sha256:35824b4c3a97115964b408844d64aa14db1cc518f6562e8d7261699d1350a9e3\n"
+            "    # via flask\n"
+            "flask==0.5 \\\n"
+            "    --hash=sha256:5bbe4b72de22f9ac1e67f2a4e6efe8fbd595bb59b7b223443f50fe5802a5551c\n"
+            "    # via -r requirements.in\n"
+            "\t# tab-indented comment\n"
+            "# unindented comment",
+        ],
+        [
+            "certifi==2022.12.7 \\\n"
+            "    --hash=sha256:35824b4c3a97115964b408844d64aa14db1cc518f6562e8d7261699d1350a9e3\n"
+            "    # via flask\n"
+            "flask==1.0 \\\n"
+            "    --hash=sha256:5bbe4b72de22f9ac1e67f2a4e6efe8fbd595bb59b7b223443f50fe5802a5551c\n"
+            "    # via -r requirements.in\n"
+            "\t# tab-indented comment\n"
+            "# unindented comment",
+        ],
+        [req_file()],
+        [
+            ResolvedFixVersion(
+                dep=ResolvedDependency(name="flask", version=Version("0.5")),
+                version=Version("1.0"),
+            )
+        ],
+    )
+
+
+def test_requirement_source_fix_comment_indent_after_bom(req_file):
+    # The parser strips a UTF-8 BOM, so an indented comment on the first line
+    # of a BOM-prefixed file should still keep its indentation. This reads the
+    # file back without stripping, since `_check_fixes` strips leading
+    # whitespace and would hide a lost first-line indent.
+    req_path = req_file()
+    with open(req_path, "w", encoding="utf-8") as f:
+        f.write("\ufeff    # via flask\nflask==0.5\n")
+
+    source = requirement.RequirementSource([req_path])
+    source.fix(
+        ResolvedFixVersion(
+            dep=ResolvedDependency(name="flask", version=Version("0.5")),
+            version=Version("1.0"),
+        )
+    )
+
+    with open(req_path, encoding="utf-8") as f:
+        assert f.read() == "    # via flask\nflask==1.0\n"
+
+
 def test_requirement_source_fix_parse_failure(monkeypatch, req_file):
     logger = pretend.stub(warning=pretend.call_recorder(lambda s: None))
     monkeypatch.setattr(requirement, "logger", logger)
@@ -751,13 +807,11 @@ def test_requirement_source_fix_explicit_subdep_comment_retention(req_file):
     # Now place a fix for the top-level `flask` requirement after the `jinja2` subdependency fix.
     #
     # When applying the `flask` fix, `pip-audit` reparses the requirements file, and writes it back
-    # out with the fixed `flask` version with the comments preserved.
-    #
-    # One quirk is that comment indentation isn't preserved (the automated comment was originally
-    # indented with 4 spaces).
+    # out with the fixed `flask` version with the comments preserved, including the automated
+    # comment's 4-space indentation.
     _check_fixes(
         ["flask==2.0.1"],
-        ["flask==3.0.0\n# pip-audit: subdependency explicitly fixed\njinja2==4.0.0"],
+        ["flask==3.0.0\n    # pip-audit: subdependency explicitly fixed\njinja2==4.0.0"],
         [req_file()],
         [
             ResolvedFixVersion(
