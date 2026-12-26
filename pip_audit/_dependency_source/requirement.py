@@ -199,20 +199,57 @@ class RequirementSource(DependencySource):
                 with filename.open("r") as f:
                     shutil.copyfileobj(f, tmp_file)
 
+            # Track the files we actually attempt to fix so that recovery only rewrites
+            # those: files that don't contain the dependency should be left completely
+            # untouched, even if fixing another file fails.
+            attempted_filenames: list[Path] = []
             try:
+                # Figure out which files explicitly list the dependency being fixed. If at
+                # least one file does, only those files should be modified: adding the fixed
+                # dependency to the remaining files would introduce a requirement that was
+                # never in them. If no file lists it, the dependency is a subdependency of
+                # something that is listed, so fall back to fixing every file, which adds
+                # the fixed version explicitly (see `_fix_file`). NOTE: in that fallback
+                # case we can't tell which file's requirements pull in the subdependency
+                # without resolving each file separately, so it is added to every file.
+                containing_filenames = [
+                    filename
+                    for filename in self._filenames
+                    if self._file_contains_dependency(filename, fix_version)
+                ]
+                # Deduplicate in case the same file was given more than once, so that we
+                # don't rewrite it (and re-apply the fix) multiple times.
+                filenames_to_fix = list(dict.fromkeys(containing_filenames or self._filenames))
+
                 # Now fix the files inplace
-                for filename in self._filenames:
+                for filename in filenames_to_fix:
                     self.state.update_state(
                         f"Fixing dependency {fix_version.dep.name} ({fix_version.dep.version} => "
                         f"{fix_version.version})"
                     )
+                    attempted_filenames.append(filename)
                     self._fix_file(filename, fix_version)
             except Exception as e:
                 logger.warning(
                     f"encountered an exception while applying fixes, recovering original files: {e}"
                 )
-                self._recover_files(tmp_files)
+                tmp_files_by_filename = dict(zip(self._filenames, tmp_files, strict=True))
+                self._recover_files(
+                    [
+                        (filename, tmp_files_by_filename[filename])
+                        for filename in attempted_filenames
+                    ]
+                )
                 raise e
+
+    def _file_contains_dependency(self, filename: Path, fix_version: ResolvedFixVersion) -> bool:
+        # NOTE: URL requirements may not have a name, hence the `req.name` check.
+        return any(
+            isinstance(req, InstallRequirement)
+            and req.name is not None
+            and canonicalize_name(req.name) == fix_version.dep.canonical_name
+            for req in RequirementsFile.parse(filename=filename.as_posix())
+        )
 
     def _fix_file(self, filename: Path, fix_version: ResolvedFixVersion) -> None:
         # Reparse the requirements file. We want to rewrite each line to the new requirements file
@@ -247,12 +284,27 @@ class RequirementSource(DependencySource):
                     f"requirement file {filename} has invalid requirement: {str(req)}"
                 )
 
+            # URL and editable requirements for the dependency being fixed don't have a
+            # version specifier that we can bump, so there's no fix we can apply to them.
+            # Fail cleanly (rolling back any other files) instead of crashing below.
+            if (
+                isinstance(req, InstallRequirement)
+                and req.name is not None
+                and canonicalize_name(req.name) == fix_version.dep.canonical_name
+                and req.specifier is None
+            ):
+                raise RequirementFixError(
+                    f"cannot fix {fix_version.dep.canonical_name} in {filename}: "
+                    f"URL and editable requirements cannot be fixed automatically: {str(req)}"
+                )
+
         # Now write out the new requirements file
         with filename.open("w") as f:
             found = False
             for req in reqs:
                 if (
                     isinstance(req, InstallRequirement)
+                    and req.name is not None
                     and canonicalize_name(req.name) == fix_version.dep.canonical_name
                 ):
                     found = True
@@ -262,13 +314,11 @@ class RequirementSource(DependencySource):
                         req.req.specifier = SpecifierSet(f"=={fix_version.version}")
                 print(req.dumps(), file=f)
 
-            # The vulnerable dependency may not be explicitly listed in the requirements file if it
-            # is a subdependency of a requirement. In this case, we should explicitly add the fixed
-            # dependency into the requirements file.
-            #
-            # To know whether this is the case, we'll need to resolve dependencies if we haven't
-            # already in order to figure out whether this subdependency belongs to this file or
-            # another.
+            # The vulnerable dependency may not be explicitly listed in any of the requirements
+            # files if it is a subdependency of a requirement. In this case, we should explicitly
+            # add the fixed dependency into the requirements file. `fix` only calls this method
+            # for files that don't list the dependency when no file lists it, so we never add
+            # it to a file that didn't originally contain it when another file does.
             if not found:
                 logger.warning(
                     "added fixed subdependency explicitly to requirements file "
@@ -280,8 +330,8 @@ class RequirementSource(DependencySource):
                 )
                 print(f"{fix_version.dep.canonical_name}=={fix_version.version}", file=f)
 
-    def _recover_files(self, tmp_files: list[IO[str]]) -> None:
-        for filename, tmp_file in zip(self._filenames, tmp_files, strict=True):
+    def _recover_files(self, files: list[tuple[Path, IO[str]]]) -> None:
+        for filename, tmp_file in files:
             try:
                 tmp_file.seek(0)
                 with filename.open("w") as f:

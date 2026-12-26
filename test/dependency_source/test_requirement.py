@@ -260,6 +260,120 @@ def test_requirement_source_fix_multiple_files(req_file):
     )
 
 
+def test_requirement_source_fix_only_files_containing_dependency(req_file):
+    # Regression test for #633: when fixing a dependency that is only listed in one of
+    # several requirements files, the fixed version must not be added to the files that
+    # never contained it. Those files should be left completely untouched, regardless of
+    # whether they come before or after the file that lists the dependency.
+    untouched_contents = "# comment here\n\nastpretty==3.0.0\n"
+    req_paths = [req_file(), req_file(), req_file()]
+    source = _init_requirement(
+        [
+            (req_paths[0], untouched_contents),
+            (req_paths[1], "httpx==0.13.3\n"),
+            (req_paths[2], untouched_contents),
+        ]
+    )
+
+    source.fix(
+        ResolvedFixVersion(
+            dep=ResolvedDependency(name="httpx", version=Version("0.13.3")),
+            version=Version("0.23.0"),
+        )
+    )
+
+    assert req_paths[0].read_text() == untouched_contents
+    assert req_paths[1].read_text().strip() == "httpx==0.23.0"
+    assert req_paths[2].read_text() == untouched_contents
+
+
+def test_requirement_source_fix_subdependency_not_listed_anywhere(req_file):
+    # If the vulnerable dependency isn't listed in any requirements file, it is a
+    # subdependency of a listed requirement, so the fixed version is still added
+    # explicitly.
+    _check_fixes(
+        ["flask==2.0.1"],
+        ["flask==2.0.1\n    # pip-audit: subdependency explicitly fixed\njinja2==4.0.0"],
+        [req_file()],
+        [
+            ResolvedFixVersion(
+                dep=ResolvedDependency(name="jinja2", version=Version("3.0.0")),
+                version=Version("4.0.0"),
+            )
+        ],
+    )
+
+
+def test_requirement_source_fix_url_requirement(req_file):
+    # A named URL (or editable) requirement for the dependency being fixed has no
+    # version specifier to bump. This should fail with a fix error and roll back,
+    # rather than crash, and files not containing the dependency stay untouched.
+    untouched_contents = "astpretty==3.0.0\r\n"
+    req_paths = [req_file(), req_file()]
+    source = _init_requirement(
+        [
+            (req_paths[0], "httpx @ https://example.com/httpx-0.13.3.tar.gz\n"),
+            (req_paths[1], untouched_contents),
+        ]
+    )
+
+    with pytest.raises(DependencyFixError):
+        source.fix(
+            ResolvedFixVersion(
+                dep=ResolvedDependency(name="httpx", version=Version("0.13.3")),
+                version=Version("0.23.0"),
+            )
+        )
+
+    assert req_paths[0].read_text() == "httpx @ https://example.com/httpx-0.13.3.tar.gz\n"
+    assert req_paths[1].read_bytes() == untouched_contents.encode()
+
+
+def test_requirement_source_fix_failure_leaves_other_files_untouched(req_file):
+    # If fixing a file that contains the dependency fails, recovery must not rewrite
+    # files that don't contain it (not even to normalize their line endings).
+    untouched_contents = b"astpretty==3.0.0\r\n"
+    req_paths = [req_file(), req_file()]
+    source = _init_requirement(
+        [
+            (req_paths[0], "httpx==0.13.3\nhttpx==0.14.0\n"),
+            (req_paths[1], untouched_contents.decode()),
+        ]
+    )
+    req_paths[1].write_bytes(untouched_contents)
+
+    with pytest.raises(DependencyFixError):
+        source.fix(
+            ResolvedFixVersion(
+                dep=ResolvedDependency(name="httpx", version=Version("0.13.3")),
+                version=Version("0.23.0"),
+            )
+        )
+
+    assert req_paths[0].read_text() == "httpx==0.13.3\nhttpx==0.14.0\n"
+    assert req_paths[1].read_bytes() == untouched_contents
+
+
+def test_requirement_source_fix_duplicate_filename(req_file):
+    # The same file given twice should only be fixed once: in particular, the
+    # explicitly added subdependency (and its comment) must not be rewritten again.
+    req_path = req_file()
+    req_path.write_text("flask==2.0.1\n")
+    source = requirement.RequirementSource([req_path, req_path])
+
+    source.fix(
+        ResolvedFixVersion(
+            dep=ResolvedDependency(name="jinja2", version=Version("3.0.0")),
+            version=Version("4.0.0"),
+        )
+    )
+
+    assert (
+        req_path.read_text()
+        == "flask==2.0.1\n    # pip-audit: subdependency explicitly fixed\njinja2==4.0.0\n"
+    )
+
+
 def test_requirement_source_fix_specifier_match(req_file):
     _check_fixes(
         ["flask<1.0", "requests==2.0\nflask<=0.6"],
