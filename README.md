@@ -242,6 +242,11 @@ instead:
 | `--desc`                  | `PIP_AUDIT_DESC`                  | `PIP_AUDIT_DESC=off`                  |
 | `--progress-spinner`      | `PIP_AUDIT_PROGRESS_SPINNER`      | `PIP_AUDIT_PROGRESS_SPINNER=off`      |
 | `--output`                | `PIP_AUDIT_OUTPUT`                | `PIP_AUDIT_OUTPUT=/tmp/example`       |
+| `--ignore-vuln`           | `PIP_AUDIT_IGNORE_VULN`          | `PIP_AUDIT_IGNORE_VULN="PYSEC-2021-1 CVE-2022-12345"` |
+
+`PIP_AUDIT_IGNORE_VULN` takes a space-separated list of vulnerability IDs
+(comma-separated IDs are also accepted) and is combined with any
+`--ignore-vuln` options given on the command line.
 
 ### Exit codes
 

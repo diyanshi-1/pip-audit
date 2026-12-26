@@ -8,6 +8,12 @@ All versions prior to 0.0.9 are untracked.
 
 ## [Unreleased]
 
+### Added
+
+* `PIP_AUDIT_IGNORE_VULN` environment variable, taking a space-separated
+  list of vulnerability IDs to ignore, combined with `--ignore-vuln`
+  ([#948](https://github.com/pypa/pip-audit/issues/948))
+
 ### Fixed
 
 * Editable requirements skipped with `--skip-editable` no longer require a hash

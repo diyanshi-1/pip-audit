@@ -222,13 +222,24 @@ def test_environment_variable(monkeypatch):
     monkeypatch.setenv("PIP_AUDIT_OUTPUT", "/tmp/fake")
     monkeypatch.setenv("PIP_AUDIT_PROGRESS_SPINNER", "off")
     monkeypatch.setenv("PIP_AUDIT_VULNERABILITY_SERVICE", "osv")
+    monkeypatch.setenv("PIP_AUDIT_IGNORE_VULN", "PYSEC-2021-1 CVE-2022-12345")
 
     parser = pip_audit._cli._parser()
     monkeypatch.setattr(pip_audit._cli, "_parse_args", lambda *a: parser.parse_args([]))
     args = pip_audit._cli._parse_args(parser, [])
 
+    assert args.ignore_vulns == ["PYSEC-2021-1", "CVE-2022-12345"]
     assert args.desc == VulnerabilityDescriptionChoice.Off
     assert args.format == OutputFormatChoice.Markdown
     assert args.output == Path("/tmp/fake")
     assert not args.progress_spinner
     assert args.vulnerability_service == VulnerabilityServiceChoice.Osv
+
+
+def test_ignore_vuln_env_merges_with_cli(monkeypatch):
+    """`PIP_AUDIT_IGNORE_VULN` IDs are combined with `--ignore-vuln` IDs."""
+    monkeypatch.setenv("PIP_AUDIT_IGNORE_VULN", "PYSEC-2021-1, CVE-2022-12345")
+
+    args = pip_audit._cli._parser().parse_args(["--ignore-vuln", "GHSA-xxxx-yyyy-zzzz"])
+
+    assert args.ignore_vulns == ["PYSEC-2021-1", "CVE-2022-12345", "GHSA-xxxx-yyyy-zzzz"]
